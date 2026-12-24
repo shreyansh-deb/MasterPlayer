@@ -1,0 +1,95 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ matrix.label }}
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Intel (macOS 12+)
+            arch: intel
+            url: https://laboratory.stolendata.net/~djinn/mpv_osx/mpv-0.39.0.tar.gz
+            dmg: MasterPlayer-Intel.dmg
+            artifact: master-player-intel
+          - label: Apple Silicon (macOS 14+)
+            arch: arm64
+            url: https://laboratory.stolendata.net/~djinn/mpv_osx/mpv-arm64-0.40.0.tar.gz
+            dmg: MasterPlayer-AppleSilicon.dmg
+            artifact: master-player-arm64
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download and extract mpv (${{ matrix.label }})
+        run: |
+          mkdir -p "$RUNNER_TEMP/mpv-src"
+          curl -fSL --retry 3 "${{ matrix.url }}" -o "$RUNNER_TEMP/mpv.tar.gz"
+          tar -xzf "$RUNNER_TEMP/mpv.tar.gz" -C "$RUNNER_TEMP/mpv-src"
+          MPV_APP="$(find "$RUNNER_TEMP/mpv-src" -maxdepth 3 -type d -name 'mpv.app' | head -n 1)"
+          if [[ -z "$MPV_APP" || ! -d "$MPV_APP" ]]; then
+            echo "Error: mpv.app not found in extracted archive" >&2
+            find "$RUNNER_TEMP/mpv-src" -maxdepth 3 >&2
+            exit 1
+          fi
+          echo "MPV_APP=$MPV_APP" >> "$GITHUB_ENV"
+
+      - name: Build and sign DMG
+        run: |
+          chmod +x ./scripts/build-dmg.sh
+          ./scripts/build-dmg.sh \
+            --arch "${{ matrix.arch }}" \
+            --mpv-app "$MPV_APP" \
+            --out "./dist/${{ matrix.dmg }}"
+          test -f "./dist/${{ matrix.dmg }}"
+          ls -lh "./dist/${{ matrix.dmg }}"
+
+      - name: Upload DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/${{ matrix.dmg }}
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Intel DMG
+        uses: actions/download-artifact@v4
+        with:
+          name: master-player-intel
+          path: dist
+
+      - name: Download Apple Silicon DMG
+        uses: actions/download-artifact@v4
+        with:
+          name: master-player-arm64
+          path: dist
+
+      - name: Verify both DMGs exist
+        run: |
+          test -s "dist/MasterPlayer-Intel.dmg"
+          test -s "dist/MasterPlayer-AppleSilicon.dmg"
+          ls -lh dist/
+
+      - name: Attach DMGs to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/MasterPlayer-Intel.dmg
+            dist/MasterPlayer-AppleSilicon.dmg
+          generate_release_notes: true
